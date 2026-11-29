@@ -1,0 +1,44 @@
+[project]
+name = "genuinote"
+version = "0.1.0"
+description = "Find AI-generated songs (Suno, Udio and similar) in your own music library, locally"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "BoazCohenJ" }]
+requires-python = ">=3.10"
+keywords = ["ai-music", "suno", "udio", "music-library", "onnx", "classifier", "self-hosted", "detector"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Sound/Audio :: Analysis",
+  "Environment :: Console",
+]
+dependencies = [
+  "onnxruntime>=1.17",
+  "av>=12",
+  "numpy",
+  "huggingface_hub>=0.23",
+]
+
+[project.optional-dependencies]
+tags = ["mutagen>=1.47"]
+
+[project.scripts]
+genuinote = "genuinote.cli:main"
+
+[project.urls]
+Homepage = "https://boazcohenj.github.io/Genuinote/"
+Source = "https://github.com/BoazCohenJ/Genuinote"
+Model = "https://huggingface.co/Boazcohen/genuinote"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/genuinote"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/genuinote", "tests", "README.md", "LICENSE", "pyproject.toml"]
+
+[dependency-groups]
+dev = ["pytest>=8", "mutagen>=1.47"]

@@ -1,0 +1,179 @@
+import json
+import math
+import wave
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from genuinote import library, scoring
+from genuinote.audio import load
+from genuinote.detector import Detector
+
+T = {"likely": 2.0, "possible": 0.5}
+
+
+# ---------------------------------------------------------------- scoring
+
+def test_crop_starts_spread_over_span():
+    s = scoring.crop_starts(1000, 100, 4, (0.1, 0.9))
+    assert s == [100, 333, 566, 800]  # same positions prep.py validated on
+    assert all(x + 100 <= 900 for x in s)
+
+
+def test_crop_starts_short_and_too_short():
+    assert scoring.crop_starts(99, 100) == []
+    # 120 samples: the 10-90 % span can't hold a clip -> clips from the start, as many as fit
+    assert scoring.crop_starts(120, 100, 4) == [0]
+    assert scoring.crop_starts(250, 100, 4) == [25, 58, 91, 125]
+    assert scoring.crop_starts(1000, 100, 1) == [450]
+
+
+def test_verdict_bands_and_display_score():
+    assert scoring.verdict(2.5, T) == scoring.LIKELY_AI
+    assert scoring.verdict(1.0, T) == scoring.POSSIBLE_AI
+    assert scoring.verdict(0.5, T) == scoring.LIKELY_HUMAN  # threshold itself is not flagged
+    assert scoring.display_score(0.5, T) == 50
+    assert scoring.display_score(2.0, T) == 75
+    assert scoring.display_score(-10, T) < 5 and scoring.display_score(10, T) > 95
+
+
+def test_at_least_ordering():
+    assert scoring.at_least(scoring.LIKELY_AI, scoring.POSSIBLE_AI)
+    assert not scoring.at_least(scoring.POSSIBLE_AI, scoring.LIKELY_AI)
+    assert not scoring.at_least("error", scoring.LIKELY_HUMAN)
+
+
+def test_aggregate_mean():
+    assert scoring.aggregate([1, 2, 3]) == 2
+    with pytest.raises(ValueError):
+        scoring.aggregate([])
+
+
+# ---------------------------------------------------------------- audio + detector (fake model)
+
+def write_wav(path, seconds, sr=44100, freq=440.0, stereo=True):
+    t = np.arange(int(seconds * sr)) / sr
+    x = (0.3 * np.sin(2 * math.pi * freq * t) * 32767).astype("<i2")
+    if stereo:
+        x = np.stack([x, x], 1).reshape(-1)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2 if stereo else 1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(x.tobytes())
+
+
+def test_load_resamples_to_mono_32k(tmp_path):
+    p = tmp_path / "tone.wav"
+    write_wav(p, 3.0)
+    x = load(str(p), 32000)
+    assert x.dtype == np.float32 and x.ndim == 1
+    assert abs(len(x) - 96000) < 400
+    assert 0.15 < np.abs(x).max() < 0.35
+
+
+class FakeSession:
+    """Returns a logit equal to 10x the clip's mean absolute amplitude, so tests control the result."""
+
+    def __init__(self):
+        self.calls = []
+
+    def run(self, _, feed):
+        a = feed["audio"]
+        self.calls.append(a.shape)
+        return [np.abs(a).mean(1) * 10]
+
+
+def fake_detector():
+    d = Detector.__new__(Detector)
+    d.config = {"crops": 4, "crop_span": [0.1, 0.9]}
+    d.sess, d.sr, d.clip, d.thresholds, d.version = FakeSession(), 32000, 32000, T, "test"
+    return d
+
+
+def test_detector_samples_verdicts():
+    d = fake_detector()
+    loud = np.full(32000 * 20, 0.3, dtype=np.float32)  # logit 3 -> likely AI
+    r = d.check_samples(loud)
+    assert r["verdict"] == scoring.LIKELY_AI and len(r["clips"]) == 4 and d.sess.calls[-1] == (4, 32000)
+    quiet = np.full(32000 * 20, 0.01, dtype=np.float32)
+    assert d.check_samples(quiet)["verdict"] == scoring.LIKELY_HUMAN
+    assert d.check_samples(np.zeros(1000, np.float32))["verdict"] == scoring.TOO_SHORT
+
+
+# ---------------------------------------------------------------- library
+
+def make_library(tmp_path):
+    (tmp_path / "a").mkdir()
+    write_wav(tmp_path / "a" / "loud.wav", 12)
+    write_wav(tmp_path / "a" / "short.wav", 0.5)
+    (tmp_path / "a" / "notes.txt").write_text("not audio")
+    (tmp_path / "a" / "broken.mp3").write_bytes(b"not really an mp3")
+    return tmp_path / "a"
+
+
+def test_scan_cache_and_outputs(tmp_path):
+    lib = make_library(tmp_path)
+    files = library.find_audio([str(lib)])
+    assert [f.name for f in files] == ["broken.mp3", "loud.wav", "short.wav"]
+    d = fake_detector()
+    cache = library.Cache(tmp_path / "cache.json", "test")
+    res = library.scan(d, files, cache)
+    by = {Path(r["path"]).name: r for r in res}
+    assert by["broken.mp3"]["verdict"] == "error"
+    assert by["short.wav"]["verdict"] == scoring.TOO_SHORT
+    assert by["loud.wav"]["verdict"] in (scoring.LIKELY_AI, scoring.POSSIBLE_AI)  # 0.3 sine -> mean |x| ~0.19
+
+    # second scan comes from the cache, no model calls
+    n_calls = len(d.sess.calls)
+    cache2 = library.Cache(tmp_path / "cache.json", "test")
+    res2 = library.scan(d, files, cache2)
+    assert len(d.sess.calls) == n_calls
+    assert {Path(r["path"]).name for r in res2 if r.get("cached")} == {"loud.wav", "short.wav"}
+    # a new model version ignores old entries
+    assert library.Cache(tmp_path / "cache.json", "other").get(lib / "loud.wav") is None
+
+    m3u = tmp_path / "flagged.m3u"
+    n = library.write_m3u(res, str(m3u), scoring.POSSIBLE_AI)
+    lines = m3u.read_text(encoding="utf-8").splitlines()
+    assert n == 1 and lines[0] == "#EXTM3U" and lines[-1].endswith("loud.wav") and not Path(lines[-1]).is_absolute()
+
+    library.write_csv(res, str(tmp_path / "r.csv"))
+    library.write_json(res, str(tmp_path / "r.json"), "test")
+    assert json.loads((tmp_path / "r.json").read_text())["summary"]["total"] == 3
+    library.write_html(res, str(tmp_path / "r.html"), "test")
+    page = (tmp_path / "r.html").read_text(encoding="utf-8")
+    assert "loud.wav" in page and "not proof" in page
+
+
+def test_html_escapes_names(tmp_path):
+    res = [{"path": str(tmp_path / "<script>x.mp3"), "verdict": scoring.LIKELY_AI, "score": 90, "duration": 1}]
+    library.write_html(res, str(tmp_path / "r.html"), "t")
+    assert "<script>x" not in (tmp_path / "r.html").read_text(encoding="utf-8")
+
+
+def test_write_tags_flac_and_mp3(tmp_path):
+    mutagen = pytest.importorskip("mutagen")
+    import av
+
+    def encode(path, codec):
+        write_wav(tmp_path / "src.wav", 1)
+        with av.open(str(tmp_path / "src.wav")) as src, av.open(str(path), "w") as dst:
+            o = dst.add_stream(codec, rate=44100)
+            for frame in src.decode(audio=0):
+                for p in o.encode(frame):
+                    dst.mux(p)
+            for p in o.encode(None):
+                dst.mux(p)
+
+    for name, codec in (("t.flac", "flac"), ("t.mp3", "libmp3lame")):
+        p = tmp_path / name
+        try:
+            encode(p, codec)
+        except Exception:  # encoder missing in this PyAV build
+            continue
+        assert library.write_tags({"path": str(p), "score": 81, "verdict": scoring.LIKELY_AI})
+        f = mutagen.File(str(p))
+        text = str(f.tags)
+        assert "81" in text and library.TAG_SCORE in text.upper()

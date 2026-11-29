@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+dist/
+data/
+runs/
+models/
+*.log
+.pytest_cache/
+hf/upload/
+hf/samples/
+data_smoke.log

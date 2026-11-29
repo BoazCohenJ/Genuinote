@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genuinote: find AI-generated songs in your music library</title>
+<meta name="description" content="A small open model that scans your own music files and flags songs that sound AI-generated (Suno, Udio). Runs locally; nothing is uploaded.">
+<meta property="og:title" content="Genuinote: find AI-generated songs in your own music library">
+<meta property="og:description" content="Scan a folder, get a report and a playlist of likely AI songs. Local, open source, free.">
+<meta property="og:image" content="https://boazcohenj.github.io/Genuinote/social.png">
+<meta property="og:url" content="https://boazcohenj.github.io/Genuinote/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon-64.png">
+<style>
+  :root { --bg:#f7f5f0; --surface:#fff; --text:#16140f; --muted:#5d584e; --line:#e3dfd5; --ai:#c0392b; --maybe:#9a6a00; --hum:#2d6a4f; --accent:#3f37c9; --code:#efece4; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#131210; --surface:#1c1a17; --text:#f0ede6; --muted:#a59f93; --line:#2f2c27; --ai:#ff8a7a; --maybe:#f0bf55; --hum:#7fd1a3; --accent:#9d97ff; --code:#24221e; } }
+  :root[data-theme="dark"] { --bg:#131210; --surface:#1c1a17; --text:#f0ede6; --muted:#a59f93; --line:#2f2c27; --ai:#ff8a7a; --maybe:#f0bf55; --hum:#7fd1a3; --accent:#9d97ff; --code:#24221e; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 0 16px 72px; }
+  a { color: var(--accent); }
+  header { padding: 56px 0 28px; }
+  .brand { display:flex; align-items:center; gap: 14px; }
+  .brand img { width: 56px; height: 56px; }
+  h1 { font-size: clamp(2rem, 6vw, 3.1rem); line-height: 1.1; margin: 22px 0 12px; letter-spacing: -0.02em; }
+  h2 { font-size: 1.45rem; margin: 52px 0 12px; letter-spacing: -0.01em; }
+  .lead { font-size: 1.18rem; color: var(--muted); max-width: 640px; }
+  .cta { display:flex; gap: 12px; flex-wrap: wrap; margin-top: 26px; }
+  .btn { display:inline-block; padding: 12px 20px; border-radius: 10px; text-decoration: none; font-weight: 600; border:1px solid var(--line); color: var(--text); background: var(--surface); }
+  .btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  pre { background: var(--code); border:1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow-x: auto; font: 14.5px/1.55 ui-monospace,Consolas,monospace; }
+  code { font: 15px ui-monospace,Consolas,monospace; }
+  .report { background: var(--surface); border:1px solid var(--line); border-radius: 14px; padding: 6px 16px; margin-top: 30px; }
+  .row { display:grid; grid-template-columns: 7.5rem 1fr 3rem; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); align-items: center; }
+  .row:last-child { border-bottom: 0; }
+  .row .n { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .v { font-size: .85rem; font-weight: 600; }
+  .ai { color: var(--ai); } .maybe { color: var(--maybe); } .hum { color: var(--hum); }
+  .file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  table { width: 100%; border-collapse: collapse; font-size: .98rem; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .tablewrap { overflow-x: auto; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .card { background: var(--surface); border:1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card h3 { margin: 0 0 6px; font-size: 1.05rem; }
+  .card p { margin: 0; color: var(--muted); font-size: .97rem; }
+  .warn { border-left: 3px solid var(--maybe); padding: 4px 14px; color: var(--muted); }
+  details { border-bottom: 1px solid var(--line); padding: 12px 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  footer { color: var(--muted); font-size: .92rem; margin-top: 60px; border-top: 1px solid var(--line); padding-top: 18px; }
+  @media (max-width: 520px) { .row { grid-template-columns: 6.2rem 1fr 2.4rem; gap: 8px; font-size: .92rem; } }
+  @media (prefers-reduced-motion: no-preference) { .btn { transition: transform .12s; } .btn:hover { transform: translateY(-1px); } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand"><img src="icon-512.png" alt=""><strong>Genuinote</strong></div>
+    <h1>Find AI-generated songs in your own music library.</h1>
+    <p class="lead">A small open model listens to your files and flags tracks that sound like they came from Suno, Udio and similar services. It runs on your computer. Nothing is uploaded.</p>
+    <div class="cta">
+      <a class="btn primary" href="demo/">Check a song in your browser</a>
+      <a class="btn" href="https://github.com/BoazCohenJ/Genuinote">GitHub</a>
+      <a class="btn" href="https://huggingface.co/Boazcohen/genuinote">Model</a>
+    </div>
+  </header>
+
+<pre><code>pip install genuinote
+genuinote scan ~/Music --report report.html --m3u likely-ai.m3u</code></pre>
+
+  <div class="report" aria-label="Example report">
+    <div class="row"><span class="v ai">Likely AI</span><span class="file">Neon Heart (Official).mp3</span><span class="n ai">94</span></div>
+    <div class="row"><span class="v ai">Likely AI</span><span class="file">Summer Camp.mp3</span><span class="n ai">88</span></div>
+    <div class="row"><span class="v maybe">Possibly AI</span><span class="file">Lost In You.m4a</span><span class="n maybe">61</span></div>
+    <div class="row"><span class="v hum">Likely human</span><span class="file">Old Porch Song.flac</span><span class="n hum">12</span></div>
+    <div class="row"><span class="v hum">Likely human</span><span class="file">Midnight Drive.mp3</span><span class="n hum">8</span></div>
+  </div>
+  <p class="muted" style="color:var(--muted);font-size:.9rem">Example output. Song names are made up.</p>
+
+  <h2>Why</h2>
+  <p>AI-generated tracks now turn up in downloads, "free music" packs, YouTube rips and streaming playlists, often under made-up artist names. Streaming services don't offer a filter, and the detectors that exist are web services that check one song at a time. Genuinote checks a whole folder on your own machine, then leaves the decision to you.</p>
+
+  <h2>What you get</h2>
+  <div class="grid">
+    <div class="card"><h3>A score for every song</h3><p>0-100, with a verdict: likely AI, possibly AI or likely human.</p></div>
+    <div class="card"><h3>Report and playlist</h3><p>An HTML report, plus an M3U of flagged songs for Navidrome, Jellyfin, Plex, foobar2000 or VLC.</p></div>
+    <div class="card"><h3>Tags, if you want them</h3><p><code>--tag</code> writes the score into the files for beets, Picard or smart playlists.</p></div>
+    <div class="card"><h3>Local and quick</h3><p>Runs on a CPU, caches results, and only rescans new or changed files. Works offline after the first run.</p></div>
+  </div>
+
+  <h2>How accurate is it?</h2>
+  <p>Tested on 5,945 songs kept out of training (held out by creator or artist), plus 999 commercial CD clips from the GTZAN benchmark:</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Songs</th><th class="n">Flagged likely AI</th><th class="n">Likely or possibly</th></tr></thead>
+    <tbody>
+      <tr><td>Suno v3 <span style="color:var(--muted)">(539)</span></td><td class="n">100%</td><td class="n">100%</td></tr>
+      <tr><td>Suno v4.5 to v5.5 (2026) <span style="color:var(--muted)">(633)</span></td><td class="n">99.4%</td><td class="n">99.7%</td></tr>
+      <tr><td>Udio <span style="color:var(--muted)">(613)</span></td><td class="n">99.8%</td><td class="n">100%</td></tr>
+      <tr><td>ACE-Step 1.5 (never seen in training) <span style="color:var(--muted)">(800)</span></td><td class="n">78.5%</td><td class="n">95.8%</td></tr>
+      <tr><td>Human: Jamendo (Creative Commons) <span style="color:var(--muted)">(962)</span></td><td class="n">0.0%</td><td class="n">0.0%</td></tr>
+      <tr><td>Human: Free Music Archive <span style="color:var(--muted)">(1,399)</span></td><td class="n">0.5%</td><td class="n">2.5%</td></tr>
+      <tr><td>Human: commercial CD clips (GTZAN, 10 genres) <span style="color:var(--muted)">(999)</span></td><td class="n">1.2%</td><td class="n">8.2%</td></tr>
+    </tbody>
+  </table></div>
+  <p class="warn">It's a statistical guess from the sound alone, not proof. Never use it to accuse an artist. It knows the generators it was trained on (Suno v3 to v5.5, Udio). The ACE-Step row shows a generator it never saw, and newer versions can slip past until it's retrained.</p>
+
+  <h2>How it works</h2>
+  <p>Genuinote takes four 10-second clips from each song, turns them into spectrograms, and runs a 1.9 M-parameter neural network on them. AI music services build audio with neural decoders, and those leave faint, regular patterns in the spectrum that recordings of real instruments and voices don't have. Every training clip was re-encoded at a random MP3, AAC or Opus bitrate, so the file format can't give the answer away. Thresholds are set so that only about 0.5 % of human songs reach "likely AI".</p>
+  <p>The model was trained on a Colab GPU from public datasets: Suno and Udio songs, plus Creative Commons music from Jamendo and the Free Music Archive. The <a href="https://github.com/BoazCohenJ/Genuinote/tree/main/train">training code and notebook</a> are in the repo.</p>
+
+  <h2>Questions</h2>
+  <details><summary>Can it tell which generator made a song?</summary><p>No, only whether it sounds AI-generated.</p></details>
+  <details><summary>Songs that are only part AI?</summary><p>AI vocals over a real band, or a human cover of an AI song, aren't detected reliably. It was trained on fully generated songs.</p></details>
+  <details><summary>Will it flag synths, Auto-Tune or samples?</summary><p>It shouldn't: those are human production tools, and there's lots of electronic music in training. If it gets a human song wrong, please <a href="https://github.com/BoazCohenJ/Genuinote/issues">open an issue</a> with the artist and title.</p></details>
+  <details><summary>Spotify or YouTube playlists?</summary><p>It needs the audio files, so it doesn't connect to streaming services.</p></details>
+  <details><summary>What does the browser demo send anywhere?</summary><p>Nothing. It downloads the model from Hugging Face and runs it in the tab; your file stays on your device.</p></details>
+
+  <h2>Why this exists</h2>
+  <p>Spotify's <a href="https://community.spotify.com/t5/Live-Ideas/Mark-Disable-AI-Generated-Songs/idi-p/6641329">idea to mark or disable AI-generated songs</a> runs to 60+ pages of replies, <a href="https://community.spotify.com/t5/Content-Questions/How-do-I-disable-or-filter-out-AI-generated-songs/td-p/7180675">the answer is that it isn't possible</a>, and YouTube Music listeners say they've <a href="https://www.androidauthority.com/youtube-music-ai-slop-recommendation-issues-3629759">gone back to their own collections</a>. Research models exist, but nothing scanned a local library. Now something does.</p>
+
+  <footer>Genuinote · MIT code, Apache-2.0 weights · <a href="https://github.com/BoazCohenJ/Genuinote">Source</a> · <a href="https://github.com/BoazCohenJ/Genuinote/issues">Report a wrong result</a></footer>
+</main>
+</body>
+</html>
