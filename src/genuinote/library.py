@@ -81,7 +81,7 @@ class Cache:
         os.replace(tmp, self.path)
 
 
-def scan(detector, files: list[Path], cache: Cache | None = None, jobs: int = 2,
+def scan(detector, files: list[Path], cache: Cache | None = None, jobs: int = 4,
          progress: Callable[[int, int, dict], None] | None = None) -> list[dict]:
     """Score every file. Decoding runs on `jobs` threads; the model runs on the calling thread."""
     results: list[dict] = [None] * len(files)  # type: ignore[list-item]
@@ -107,7 +107,7 @@ def scan(detector, files: list[Path], cache: Cache | None = None, jobs: int = 2,
             # is usually faster than the model, so a big library would fill the memory.
             waiting, rest = deque(), iter(todo)
             while True:
-                while len(waiting) < 2 * jobs and (i := next(rest, None)) is not None:
+                while len(waiting) < jobs + 2 and (i := next(rest, None)) is not None:
                     waiting.append(pool.submit(decode, i))
                 if not waiting:
                     break

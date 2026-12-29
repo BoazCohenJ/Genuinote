@@ -18,9 +18,16 @@ def load(path: str, sr: int = 32000, max_seconds: float = 1800) -> np.ndarray:
         if stream is None:
             raise ValueError("no audio stream")
         rs, fmt, error = None, None, None
+        fifo = av.AudioFifo()
 
-        def add(frames):
+        # A frame is only about 20 ms. Resampling a second at a time gives the same samples with far
+        # fewer trips through Python, where decoding threads wait for each other.
+        def add(end=False):
             nonlocal total
+            frame = fifo.read(0, True) if fifo.samples else None
+            frames = rs.resample(frame) if frame else []
+            if end:
+                frames += rs.resample(None)
             for f in frames:
                 x = f.to_ndarray().reshape(-1)
                 out.append(x)
@@ -38,13 +45,17 @@ def load(path: str, sr: int = 32000, max_seconds: float = 1800) -> np.ndarray:
                 now = (frame.format.name, frame.layout.name, frame.sample_rate)
                 if now != fmt:
                     if rs:
-                        add(rs.resample(None))
+                        add(end=True)
+                    fifo = av.AudioFifo()
                     rs, fmt = av.AudioResampler(format="s16", layout="mono", rate=sr), now
-                add(rs.resample(frame))
+                frame.pts = None  # the times don't matter, and damaged files have odd ones
+                fifo.write(frame)
+                if fifo.samples >= frame.sample_rate:
+                    add()
             if total >= limit:
                 break
         if rs:
-            add(rs.resample(None))
+            add(end=True)
     if not out:
         if error:
             raise error

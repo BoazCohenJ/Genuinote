@@ -294,3 +294,15 @@ def test_tagging_keeps_id3v23(tmp_path):
     after = id3.ID3(p, translate=False)
     assert after.version[1] == 3 and str(after["TYER"]) == "1999" and str(after["TIT2"]) == "Name"
     assert str(after["TXXX:" + library.TAG_SCORE]) == "81"
+
+
+def test_load_equals_resampling_frame_by_frame(tmp_path):
+    import av
+
+    p = tmp_path / "s.mp3"
+    encode_mp3(p, 4.3)
+    rs, want = av.AudioResampler(format="s16", layout="mono", rate=32000), []
+    with av.open(str(p)) as c:
+        for f in [*c.decode(audio=0), None]:
+            want += [x.to_ndarray().reshape(-1) for x in rs.resample(f)]
+    assert np.array_equal(load(p), np.concatenate(want).astype(np.float32) / 32768)

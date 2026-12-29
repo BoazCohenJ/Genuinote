@@ -152,7 +152,7 @@ def main(argv=None):
     s.add_argument("--json", metavar="FILE", help="write JSON results ('-' for stdout)")
     s.add_argument("--tag", action="store_true", help=f"write the score into each file's tags (needs genuinote[tags])")
     s.add_argument("--include-possible", action="store_true", help="playlist also gets 'possible AI' songs")
-    s.add_argument("--jobs", type=int, default=2, help="decoding threads (default 2)")
+    s.add_argument("--jobs", type=int, default=4, help="decoding threads (default 4)")
     s.add_argument("--no-cache", action="store_true")
     s.add_argument("-q", "--quiet", action="store_true")
     s.set_defaults(fn=cmd_scan)

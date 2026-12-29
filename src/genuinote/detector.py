@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -29,8 +30,10 @@ class Detector:
         path = _resolve(model)
         self.config = json.loads((path / "config.json").read_text(encoding="utf-8"))
         opts = ort.SessionOptions()
-        if threads:
-            opts.intra_op_num_threads = threads
+        # The model takes a tenth of a second per song. More threads hardly speed it up, and by default they
+        # keep every core busy while waiting for the next song, which slows the decoding down.
+        opts.intra_op_num_threads = threads or max(1, min(4, (os.cpu_count() or 8) // 2))
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self.sess = ort.InferenceSession(str(path / "model.onnx"), opts, providers=["CPUExecutionProvider"])
         self.sr = int(self.config["sample_rate"])
         self.clip = int(self.config["clip_samples"])
