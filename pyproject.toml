@@ -1,6 +1,6 @@
 [project]
 name = "genuinote"
-version = "0.1.0"
+version = "0.1.1"
 description = "Find AI-generated songs (Suno, Udio and similar) in your own music library, locally"
 readme = "README.md"
 license = "MIT"

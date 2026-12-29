@@ -177,3 +177,120 @@ def test_write_tags_flac_and_mp3(tmp_path):
         f = mutagen.File(str(p))
         text = str(f.tags)
         assert "81" in text and library.TAG_SCORE in text.upper()
+
+
+def encode_mp3(path, seconds=12, stereo=True):
+    import av
+
+    wav = path.with_suffix(".src.wav")
+    write_wav(wav, seconds, stereo=stereo)
+    with av.open(str(wav)) as src, av.open(str(path), "w") as dst:
+        o = dst.add_stream("libmp3lame", rate=44100, layout="stereo" if stereo else "mono")
+        for frame in src.decode(audio=0):
+            for p in o.encode(frame):
+                dst.mux(p)
+        for p in o.encode(None):
+            dst.mux(p)
+    wav.unlink()
+
+
+def test_damaged_and_mixed_mp3_still_load(tmp_path):
+    a, b = tmp_path / "a.mp3", tmp_path / "b.mp3"
+    encode_mp3(a)
+    encode_mp3(b, stereo=False)
+    good = len(load(str(a)))
+    raw = bytearray(a.read_bytes())
+    mid = len(raw) // 2
+    raw[mid:mid + 3000] = bytes(range(250)) * 12
+    (tmp_path / "damaged.mp3").write_bytes(bytes(raw))
+    assert len(load(str(tmp_path / "damaged.mp3"))) > 0.9 * good
+    (tmp_path / "mixed.mp3").write_bytes(a.read_bytes() + b.read_bytes())
+    assert len(load(str(tmp_path / "mixed.mp3"))) > 1.9 * good
+
+
+def test_scan_keeps_few_decoded_songs(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    held, most, lock = 0, 0, threading.Lock()
+
+    def fake_load(path, sr):
+        nonlocal held, most
+        with lock:
+            held += 1
+            most = max(most, held)
+        return np.zeros(10, np.float32)
+
+    class Slow:
+        sr, version = 32000, "t"
+
+        def check_samples(self, x):
+            nonlocal held
+            time.sleep(0.01)
+            with lock:
+                held -= 1
+            return {"verdict": scoring.LIKELY_HUMAN, "score": 1, "duration": 1}
+
+    monkeypatch.setattr(library, "load", fake_load)
+    res = library.scan(Slow(), [tmp_path / f"{i}.mp3" for i in range(60)], jobs=2)
+    assert len(res) == 60 and all(r["verdict"] == scoring.LIKELY_HUMAN for r in res)
+    assert most <= 6
+
+
+def test_interrupted_scan_keeps_its_results(tmp_path):
+    lib = make_library(tmp_path)
+    cache = library.Cache(tmp_path / "c.json", "test")
+
+    def stop(i, n, r):
+        if r["path"].endswith("loud.wav"):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        library.scan(fake_detector(), library.find_audio([str(lib)]), cache, progress=stop)
+    assert library.Cache(tmp_path / "c.json", "test").get(lib / "loud.wav")
+
+
+def test_damaged_cache_and_missing_file(tmp_path):
+    for text in ("[]", '"x"', "{"):
+        (tmp_path / "c.json").write_text(text)
+        c = library.Cache(tmp_path / "c.json", "test")
+        assert c.get(tmp_path / "gone.mp3") is None
+        c.put(tmp_path / "gone.mp3", {})
+        c.save()
+
+
+def test_csv_puts_errors_last(tmp_path):
+    rs = [{"path": "e", "verdict": "error"}, {"path": "z", "verdict": "likely_human", "score": 0},
+          {"path": "n", "verdict": "likely_ai", "score": 90}]
+    library.write_csv(rs, str(tmp_path / "r.csv"))
+    assert [x.split(",")[0] for x in (tmp_path / "r.csv").read_text().splitlines()[1:]] == ["n", "z", "e"]
+
+
+def test_scan_checks_outputs_first_and_prints_any_name(tmp_path, monkeypatch, capsys):
+    import io
+    import sys
+
+    from genuinote import cli
+
+    write_wav(tmp_path / "\u05e9\u05d9\u05e8 \u65e5\u672c.wav", 2)
+    monkeypatch.setattr(cli, "_detector", lambda a: pytest.fail("started scanning"))
+    assert cli.main(["scan", str(tmp_path), "--csv", str(tmp_path / "no" / "x.csv")]) == 2
+    monkeypatch.setattr(cli, "_detector", lambda a: fake_detector())
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    assert cli.main(["scan", str(tmp_path), "--no-cache", "--csv", str(tmp_path / "x.csv")]) == 0
+    assert "\u05e9" in (tmp_path / "x.csv").read_text(encoding="utf-8")
+
+
+def test_tagging_keeps_id3v23(tmp_path):
+    id3 = pytest.importorskip("mutagen.id3")
+    p = tmp_path / "t.mp3"
+    encode_mp3(p, 1)
+    t = id3.ID3()
+    t.add(id3.TIT2(encoding=1, text=["Name"]))
+    t.add(id3.TYER(encoding=0, text=["1999"]))
+    t.save(p, v2_version=3)
+    assert library.write_tags({"path": str(p), "score": 81, "verdict": scoring.LIKELY_AI})
+    after = id3.ID3(p, translate=False)
+    assert after.version[1] == 3 and str(after["TYER"]) == "1999" and str(after["TIT2"]) == "Name"
+    assert str(after["TXXX:" + library.TAG_SCORE]) == "81"

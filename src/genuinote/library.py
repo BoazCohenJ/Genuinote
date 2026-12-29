@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable
@@ -46,7 +47,8 @@ class Cache:
         self.data: dict = {}
         if path and path.exists():
             try:
-                self.data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self.data = data if isinstance(data, dict) else {}
             except (OSError, ValueError):
                 self.data = {}
 
@@ -56,13 +58,19 @@ class Cache:
         return [st.st_size, int(st.st_mtime)]
 
     def get(self, p: Path):
-        e = self.data.get(str(p.resolve()))
-        if e and e.get("model") == self.version and e.get("stamp") == self._stamp(p):
-            return e["result"]
+        try:
+            e = self.data.get(str(p.resolve()))
+            if e and e.get("model") == self.version and e.get("stamp") == self._stamp(p):
+                return e["result"]
+        except (OSError, AttributeError, KeyError):  # file just went away, or a damaged entry
+            pass
         return None
 
     def put(self, p: Path, result: dict):
-        self.data[str(p.resolve())] = {"model": self.version, "stamp": self._stamp(p), "result": result}
+        try:
+            self.data[str(p.resolve())] = {"model": self.version, "stamp": self._stamp(p), "result": result}
+        except OSError:  # deleted or moved during the scan
+            pass
 
     def save(self):
         if not self.path:
@@ -91,24 +99,38 @@ def scan(detector, files: list[Path], cache: Cache | None = None, jobs: int = 2,
         except Exception as e:  # noqa: BLE001 - one bad file must not stop a library scan
             return i, None, f"{type(e).__name__}: {e}"
 
-    done, last_save = len(files) - len(todo), time.time()
-    with ThreadPoolExecutor(max(1, jobs)) as pool:
-        for i, samples, err in pool.map(decode, todo):
-            if err:
-                r = {"path": str(files[i]), "verdict": "error", "error": err[:300]}
-            else:
-                r = {"path": str(files[i]), **detector.check_samples(samples)}
-                if cache:
+    done, last_save = len(files) - len(todo), time.monotonic()
+    jobs = max(1, jobs)
+    try:
+        with ThreadPoolExecutor(jobs) as pool:
+            # Only a few songs ahead of the model: a decoded song takes about 30 MB, and decoding
+            # is usually faster than the model, so a big library would fill the memory.
+            waiting, rest = deque(), iter(todo)
+            while True:
+                while len(waiting) < 2 * jobs and (i := next(rest, None)) is not None:
+                    waiting.append(pool.submit(decode, i))
+                if not waiting:
+                    break
+                i, samples, err = waiting.popleft().result()
+                if not err:
+                    try:
+                        r = {"path": str(files[i]), **detector.check_samples(samples)}
+                    except Exception as e:  # noqa: BLE001
+                        err = f"{type(e).__name__}: {e}"
+                if err:
+                    r = {"path": str(files[i]), "verdict": "error", "error": err[:300]}
+                elif cache:
                     cache.put(files[i], {k: v for k, v in r.items() if k != "path"})
-            results[i] = r
-            done += 1
-            if progress:
-                progress(done, len(files), r)
-            if cache and time.time() - last_save > 30:
-                cache.save()
-                last_save = time.time()
-    if cache:
-        cache.save()
+                results[i] = r
+                done += 1
+                if progress:
+                    progress(done, len(files), r)
+                if cache and time.monotonic() - last_save > 30:
+                    cache.save()
+                    last_save = time.monotonic()
+    finally:  # also after Ctrl+C, so the next scan goes on from here
+        if cache:
+            cache.save()
     return results
 
 
@@ -137,17 +159,19 @@ def write_m3u(results: list[dict], path: str, floor: str = scoring.LIKELY_AI) ->
             rel = os.path.relpath(p, base)
         except ValueError:  # different drive on Windows
             rel = str(p)
+        if "\n" in rel or "\r" in rel:
+            continue  # a playlist can't name such a file
         lines.append(f"#EXTINF:-1,{p.stem} (Genuinote {r['score']})")
         lines.append(rel)
-    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return len(rs)
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape")
+    return (len(lines) - 1) // 2
 
 
 def write_csv(results: list[dict], path: str):
-    with open(path, "w", newline="", encoding="utf-8") as f:
+    with open(path, "w", newline="", encoding="utf-8", errors="surrogateescape") as f:
         w = csv.writer(f)
         w.writerow(["path", "verdict", "score", "logit", "duration", "error"])
-        for r in sorted(results, key=lambda r: -(r.get("score") or -1)):
+        for r in sorted(results, key=lambda r: -(r.get("score") if r.get("score") is not None else -1)):
             w.writerow([r["path"], r.get("verdict"), r.get("score"), r.get("logit"), r.get("duration"),
                         r.get("error", "")])
 
@@ -193,7 +217,7 @@ input{{padding:8px;width:100%;max-width:360px;border:1px solid var(--line);borde
 {''.join(rows)}</tbody></table>
 <script>function f(q){{q=q.toLowerCase();for(const r of document.getElementById('t').rows)r.style.display=r.textContent.toLowerCase().includes(q)?'':'none'}}</script>
 </body></html>"""
-    Path(path).write_text(doc, encoding="utf-8")
+    Path(path).write_text(doc, encoding="utf-8", errors="replace")
 
 
 def write_tags(r: dict) -> bool:
@@ -212,8 +236,13 @@ def write_tags(r: dict) -> bool:
         f.add_tags()
     tags = f.tags
     if isinstance(tags, ID3):
+        old = tags.version[1] == 3  # as the file had it, before mutagen's conversion to 2.4
         tags.setall("TXXX:" + TAG_SCORE, [TXXX(encoding=3, desc=TAG_SCORE, text=[score])])
         tags.setall("TXXX:" + TAG_VERDICT, [TXXX(encoding=3, desc=TAG_VERDICT, text=[v])])
+        if old:  # keep ID3v2.3: Windows and many car stereos read it better than 2.4
+            tags.update_to_v23()
+            f.save(v2_version=3)
+            return True
     elif isinstance(f, MP4):
         tags["----:com.apple.iTunes:" + TAG_SCORE] = [MP4FreeForm(score.encode())]
         tags["----:com.apple.iTunes:" + TAG_VERDICT] = [MP4FreeForm(v.encode())]

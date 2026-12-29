@@ -27,6 +27,20 @@ def _line(r):
 def cmd_scan(args):
     from . import library
 
+    for p in args.paths:
+        if not Path(p).exists():
+            print(f"not found: {p}", file=sys.stderr)
+    # Before a scan that can take hours, not after it.
+    for out in (args.m3u, args.csv, args.report, args.json if args.json != "-" else None):
+        if out and not Path(out).resolve().parent.is_dir():
+            print(f"folder not found: {Path(out).resolve().parent}", file=sys.stderr)
+            return 2
+    if args.tag:
+        try:
+            import mutagen  # noqa: F401
+        except ImportError:
+            print("--tag needs mutagen: pip install 'genuinote[tags]'", file=sys.stderr)
+            return 2
     files = library.find_audio(args.paths)
     if not files:
         print("No audio files found.", file=sys.stderr)
@@ -39,7 +53,11 @@ def cmd_scan(args):
         if not quiet:
             print(f"[{i}/{n}] " + _line(r), flush=True)
 
-    results = library.scan(det, files, cache, jobs=args.jobs, progress=progress)
+    try:
+        results = library.scan(det, files, cache, jobs=args.jobs, progress=progress)
+    except KeyboardInterrupt:
+        print("\nStopped." + ("" if cache is None else " The next scan continues from here."), file=sys.stderr)
+        return 130
     floor = scoring.POSSIBLE_AI if args.include_possible else scoring.LIKELY_AI
     if args.m3u:
         n = library.write_m3u(results, args.m3u, floor)
@@ -90,7 +108,7 @@ def cmd_check(args):
                       f"(likely > {det.thresholds['likely']:+.2f}, possible > {det.thresholds['possible']:+.2f})")
     if args.json:
         print(json.dumps(out, indent=1))
-    return 0
+    return 1 if any(r["verdict"] == "error" for r in out) else 0
 
 
 def cmd_selftest(args):
@@ -115,6 +133,10 @@ def cmd_selftest(args):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        # Output sent to a file on Windows uses an old code page that lacks most of the world's letters.
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(prog="genuinote", description="Find AI-generated songs in your own music library, locally.")
     ap.add_argument("--version", action="version", version=f"genuinote {__version__}")
     common = argparse.ArgumentParser(add_help=False)
